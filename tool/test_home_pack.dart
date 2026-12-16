@@ -1,38 +1,30 @@
-import 'dart:typed_data';
 import 'package:scout_mavlink_dart/scout_mavlink_dart.dart';
 
 void main() {
   final msg = UgvSystemInfo(
-    vcuStatus: 0,
-    batterySoc: 0,
-    compMode1: 0,
-    compMode2: 0,
-    sensorSubsystemHealth1: 0,
-    sensorSubsystemHealth2: 0,
-    sensorSubsystemHealth3: 0,
-    sensorSubsystemHealth4: 0,
-    vcuSubsystemStatus: 0,
-    compSubsystemStatus: 0,
-    vcuSubsystemPowerState1: 0,
-    vcuPowerSubsystemState2: 0,
-    motorFaults: 0,
-    validityMotorFaults: 0,
-    mcFaults1: 0,
-    mcFaults2: 0,
-    contactorFault: 0,
-    pduFault: 0,
-    powerSubsystemFaults1: 0,
-    powerSubsystemFaults2: 0,
-    vcuInterfaceHealth: 0,
-    secCompStatus: 0,
-    compInterfaceHealth1: 0,
-    compInterfaceHealth2: 0,
-    homeLocation: 1, // bit0 set
-    lat: 130828500,
-    lon: 776234500,
+    healthStatus: 0x55, // Battery/Motor/Sensor healthy, GNSS ON
+    batterySoc: 75,
+    vehicleStatus: 0x55, // Disarmed, Low limit, Speed mode, Operational
+    imuRoll: 200,
+    imuPitch: -100,
+    gnssHeading: 9000,
+    driveDistance: 120,
+    shortestDistance: 45,
+    gnssLat: 130828500,
+    gnssLon: 776234500,
+    selectedCam: 0x25, // Single, Front, Day
+    homeLocationStatus: 1, // Set
+    homeLat: 130828500,
+    homeLon: 776234500,
+    tiltClimbLimits: 0x22, // 10 deg side tilt, 10 deg max climb
+    ugvAlerts: 0,
   );
   final bytes = msg.serialize();
-  print('len=${bytes.lengthInBytes} homeByte=${bytes.getUint8(54)} lat=${bytes.getInt32(16, Endian.little)} lon=${bytes.getInt32(20, Endian.little)}');
+  print('len=${bytes.lengthInBytes}');
   final parsed = UgvSystemInfo.parse(bytes);
-  print('parsed home=${parsed.homeLocation} lat=${parsed.lat} lon=${parsed.lon}');
+  print(
+    'parsed homeStatus=${parsed.homeLocationStatus} '
+    'homeLat=${parsed.homeLat} homeLon=${parsed.homeLon} '
+    'gnssLat=${parsed.gnssLat} gnssLon=${parsed.gnssLon}',
+  );
 }

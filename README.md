@@ -52,35 +52,26 @@ static const AppNetworkProfile profile = AppNetworkProfile.mock;
 
 With production selected, telemetry can still appear (mock → localhost:7500) while SET_HOME / other commands go to the real vehicle IP and never hit the mock.
 
-### ICD v1.4 MAVLink compliance (§§5.1.6.2–5.1.7.2)
+### ICD v2.0 MAVLink compliance (Ethernet ICD §3.6 & Serial ICD §3.2.4)
 
-Dialect: `scout_mavlink_dart` **v1.4.0** (same package as GCS).
+Dialect: `scout_mavlink_dart` **`improvements/v2_icd`** (same package as GCS).
 
 | ICD | Message | ID / cmd | Rate / notes |
 |-----|---------|----------|--------------|
-| 5.1.6.2.1 | COMP_HEARTBEAT (`HEARTBEAT`) | 0 | 1 Hz outbound |
-| 5.1.6.2.2 | GCS_HEARTBEAT | 0 | inbound |
-| 5.1.6.2.3–.4 | TIMESYNC | 111 | reply when `tc1==0` |
-| 5.1.6.2.5 | MODE | cmd **176** | handled |
-| 5.1.6.2.6 | ARM/DISARM | cmd **400** | handled |
-| 5.1.6.2.7 | DRIVE_MODE | cmd **31900** | handled |
-| 5.1.6.2.8 | MANUAL_CONTROL | 69 | log only |
-| 5.1.6.2.9 | LIGHT | cmd **31901** | handled |
-| 5.1.6.2.10 | CAMERA_MARKER | cmd **31902** | handled |
-| 5.1.6.2.11 | REMOTE_ESTOP | cmd **31904** | handled |
-| 5.1.6.2.12 | SET_HOME | cmd **179** | latch GPS → home |
-| 5.1.6.2.13 | OVERRIDE_SAFETY | cmd **31903** | sets arm override |
-| 5.1.6.2.14 | RTH | cmd **20** | accepted (no `UGV_SYSTEM_INFO` field / no path follow) |
-| — | MISSION_COUNT | 44 | inbound; starts an upload |
-| — | MISSION_REQUEST_INT | 51 | outbound; asks for the lowest missing seq, retries every 1 s |
-| — | MISSION_ITEM_INT | 73 | inbound; stored by seq (retries overwrite) |
-| — | MISSION_ACK | 47 | outbound type 0 once seq `0..count-1` are present |
-| — | MISSION_START | cmd **300** | honored only after `MISSION_ACK` |
-| 5.1.6.2.15 | STATUSTEXT | 253 | not emitted (event-only) |
-| 5.1.7.2.1 | UGV_SYSTEM_INFO | 50001 | 1 Hz, 55-byte payload |
-| 5.1.7.2.2 | SYSTEM_TIME | 2 | one-shot at startup |
-| 5.1.7.2.3 | GPS_RAW_INT | 24 | **10 Hz** |
-| 5.1.7.2.4 | ATTITUDE | 30 | **10 Hz** |
+| 3.6.1.1 | COMP_HEARTBEAT (`HEARTBEAT`) | 0 | 1 Hz outbound |
+| 3.6.1.2 | COMP_TIMESYNC_RESP (`TIMESYNC`) | 111 | reply when `tc1==0` |
+| 3.6.1.3 | COMP_UGV_STATUS (`UGV_SYSTEM_INFO`) | 50001 | 1 Hz, 33-byte payload (health, SoC, vehicle status, IMU roll/pitch, GNSS heading/lat/lon, distances, camera, home, tilt limits, alerts) |
+| 3.6.2.1 | GCS_SW_CONFIG_INFO | 18000 | one-time inbound (logged) |
+| 3.6.2.2 | GCS_HEARTBEAT (`HEARTBEAT`) | 0 | 1 Hz inbound |
+| 3.6.2.3 | GCS_TIMESYNC_REQ (`TIMESYNC`) | 111 | 0.1 Hz inbound |
+| 3.6.2.4 | GCS_ARM_COMMAND | cmd **400** | handled (`vehicle_status` enable state) |
+| 3.6.2.5 | GCS_ACT_LIM_COMMAND | cmd **176** | handled (`param2` actuation limit 1–3; `param3` fallback for HC) |
+| 3.6.2.6 | GCS_LIGHT_CONTROL_COMMAND | cmd **31901** | handled |
+| 3.6.2.7 | GCS_MANUAL_CONTROL_COMMAND (`MANUAL_CONTROL`) | 69 | 50 Hz inbound (1 Hz gated log) |
+| 3.6.2.8 | GCS_CAM_VIEW_COMMAND | cmd **31902** | handled (`selected_cam` layout/view/type) |
+| 3.6.2.9 | GCS_REMOTE_EMERGENCY_COMMAND | cmd **31904** | handled (`vehicle_status` mobility state) |
+| 3.6.2.10 | GCS_SET_TILT_LIM_COMMAND | cmd **31905** | handled (`tilt_limits` side tilt & max climb) |
+| 3.6.2.11 | GCS_SET_HOME_LOCATION_COMMAND | cmd **179** | latch GNSS → `home_lat`/`home_lon` |
 
 ## Run radio mock (independent)
 

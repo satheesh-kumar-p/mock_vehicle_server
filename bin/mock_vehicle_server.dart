@@ -28,23 +28,14 @@ final Uint8List _mavlinkSecretKey = Uint8List.fromList([
   0x40, 0xed, 0x99, 0x13, 0xab, 0x5c, 0xe2, 0x04,
 ]);
 
-// MAV_CMD values from ICD v1.4 / ugvcustom.xml
-const int cmdSetMode = 176;
-const int cmdArmDisarm = 400;
-const int cmdSetHome = 179;
-const int cmdRth = 20;
-const int cmdDriveMode = 31900;
-const int cmdLightControl = 31901;
-const int cmdCameraMarker = 31902;
-const int cmdOverrideSafety = 31903;
-const int cmdRemoteEmergency = 31904;
-const int cmdMissionStart = 300; // MAV_CMD_MISSION_START
-
-// MAV_MISSION_RESULT: vehicle → GCS once every requested seq is stored.
-const int mavMissionAccepted = 0;
-
-/// Re-ask for the lowest missing seq if GCS does not answer.
-const Duration missionRequestRetry = Duration(seconds: 1);
+// MAV_CMD values from Ethernet ICD v2.0 (§3.6.2) & Serial ICD v2.0 (§3.2.5)
+const int cmdActuationLimit = 176; // GCS_ACT_LIM_COMMAND / HC_MODE_COMMAND
+const int cmdSetHome = 179; // GCS_SET_HOME_LOCATION_COMMAND
+const int cmdArmDisarm = 400; // GCS_ARM_COMMAND / HC_ARM_DISARM_COMMAND
+const int cmdLightControl = 31901; // GCS_LIGHT_CONTROL_COMMAND
+const int cmdCamView = 31902; // GCS_CAM_VIEW_COMMAND
+const int cmdRemoteEmergency = 31904; // GCS_REMOTE_EMERGENCY_COMMAND
+const int cmdSetTiltLimit = 31905; // GCS_SET_TILT_LIM_COMMAND
 
 // Bangalore map center — fixed GPS path center (independent of SET_HOME)
 const int orbitLat = 130828500; // 13.08285°
@@ -53,7 +44,7 @@ const int orbitLon = 776234500; // 77.62345°
 // Slow square path — small enough to stay on one map screen for SET_HOME testing
 const double gpsSquareHalfSideM = 25.0; // 50 m × 50 m square
 const double gpsSquareSpeedMs = 0.25; // ~0.25 m/s (~13 min per lap)
-const double gpsTickSeconds = 0.1; // ICD 5.1.7.2.3 / .4: GPS + ATT at 10 Hz
+const double gpsTickSeconds = 1.0; // ICD v2.0 §3.6.1.3: UGV_SYSTEM_INFO at 1 Hz
 const double metersPerDegLat = 111320.0;
 // ──────────────────────────────────────────────────────────────────────────
 
@@ -61,39 +52,69 @@ late RawDatagramSocket _socket;
 final InternetAddress _gcsAddress = InternetAddress(gcsHost);
 int _sequence = 0;
 int _tickCount = 0;
-late DateTime _bootTime;
 late final MavlinkParser _parser;
 late final MavlinkSignatureManager _signatureManager;
 Process? _gstreamerProcess;
 final List<Timer> _timers = [];
 var _shuttingDown = false;
 
-/// High-rate messages (GPS/ATT at 10 Hz, MANUAL_CONTROL while driving) log at most 1 Hz.
+/// High-rate messages (MANUAL_CONTROL at 50 Hz) log at most 1 Hz.
 const Duration _highRateLogInterval = Duration(seconds: 1);
 final Map<Type, DateTime> _lastHighRateLogAt = {};
 
-// ── ICD encodings (COMP_UGV_STATUS / UGV_SYSTEM_INFO v1.3) ───────────────
+// ── ICD v2.0 encodings (COMP_UGV_STATUS / UGV_SYSTEM_INFO §3.6.1.3) ──────
 
-// Subsystem / link health: 0=Unknown, 1=Healthy, 2=Faulty, 3=Reserved
-const int icdUnknown = 0;
+// health_status: Battery / Motor / Sensor health (2-bit each)
 const int icdHealthy = 1;
 const int icdFaulty = 2;
 
-// Power state: 0=Unknown, 1=ON, 2=OFF
-const int pwrOn = 1;
-const int pwrOff = 2;
+// health_status: UGV GNSS state (bits 6-7)
+const int gnssOn = 1;
+const int gnssOff = 2;
 
-// VCU operational state: 1=Idle, 2=Key On, 3=Drive
-const int vcuIdle = 1;
-const int vcuKeyOn = 2;
-const int vcuDrive = 3;
+// vehicle_status: Vehicle enable state (bits 0-1)
+const int enableDisarmed = 1;
+const int enableArmed = 2;
 
-// Link connection: 1=Connected, 2=Disconnected
-const int linkConnected = 1;
+// vehicle_status: Actuator limit (bits 2-3)
+const int actLimitLow = 1;
+const int actLimitMedium = 2;
+const int actLimitHigh = 3;
 
-// Link health: 1=Healthy, 2=Degraded, 3=Faulty
-const int linkHealthy = 1;
-const int linkDegraded = 2;
+// vehicle_status: Actuator control mode (bits 4-5)
+const int actModeSpeed = 1;
+const int actModeTorque = 2;
+
+// vehicle_status: Mobility state (bits 6-7)
+const int mobilityOperational = 1;
+const int mobilityEstop = 2;
+const int mobilityTow = 3;
+
+// selected_cam: layout (bits 0-1), view (bits 2-4), type (bits 5-7)
+const int camLayoutSingle = 1;
+const int camLayoutQuad = 2;
+
+const int camViewFront = 1;
+const int camViewRight = 2;
+const int camViewLeft = 3;
+const int camViewRear = 4;
+
+const int camTypeDay = 1;
+const int camTypeNight = 2;
+
+// tilt_limits: side_tilt_limit (bits 0-3) & max_climb_angle (bits 4-7)
+const int tilt5Deg = 1;
+const int tilt10Deg = 2;
+const int tilt15Deg = 3;
+
+// ugv_alerts bit masks (byte 42)
+const int alertLBandDegraded = 1 << 0;
+const int alertLBandFaulty = 1 << 1;
+const int alertGnssDegraded = 1 << 2;
+const int alertGnssFaulty = 1 << 3;
+const int alertNoTimeSync = 1 << 4;
+const int alertStorage70 = 1 << 5;
+const int alertStorage100 = 1 << 6;
 
 /// Polaris Connect Flow health outcomes for GCS Battery/Motor/Sensor POST.
 enum HealthScenario {
@@ -181,162 +202,59 @@ HealthScenario? _parseArgs(List<String> args) {
 
 // ── Mock UGV state (updated each tick / by commands) ─────────────────────
 class _MockUgvState {
-  int vcuOpState = vcuDrive;
-  int chargerConnected = 0;
-  int charging = 0;
-  int towEngaged = 0;
+  // Byte 10: health_status
+  int batteryHealth = icdHealthy;
+  int motorHealth = icdHealthy;
+  int sensorHealth = icdHealthy;
+  int gnssState = gnssOn;
 
-  int lvBatterySoc = 78;
+  // Byte 11: battery_soc (HV battery SoC, 0-100)
   int hvBatterySoc = 65;
 
-  // Defaults match prior locked success scenario (predictable POST), but
-  // COMMAND_LONG handlers may change these — the 1 Hz tick must not clobber.
-  int autonomyMode = 1; // Mode A
-  int holdState = 1; // 1=Disengaged, 2=Engaged
-  int armMode = 1; // 1=Disarmed, 2=Armed, 3=Override
-  int driveLimit = 1; // 1=Low, 2=Med, 3=High
-  int driveMode = 1; // 1=Speed, 2=Torque, 3=Torque+limit
+  // Byte 12: vehicle_status (command-driven fields persist across 1 Hz ticks)
+  int vehicleEnableState = enableDisarmed;
+  int actuatorLimit = actLimitLow;
+  int actuatorControlMode = actModeSpeed;
+  int mobilityState = mobilityOperational;
 
-  int vehicleEStop = 1; // 1=Disengaged, 2=Engaged, 3=Disabled
-  int remoteEStop = 1;
-  int selectedCameraStream = 1; // Forward single
+  // Bytes 13-16: IMU roll / pitch (deg * 100)
+  int imuRollDeg100 = 200; // +2.00°
+  int imuPitchDeg100 = -100; // -1.00°
+
+  // Bytes 17-30: GNSS heading, drive/shortest distance, lat/lon
+  int gpsLatE7 = orbitLat;
+  int gpsLonE7 = orbitLon;
+  double gpsPathDistanceM = 0.0; // position along 50 m × 50 m square perimeter
+  double totalDriveDistanceM = 0.0; // cumulative distance traveled (m)
+  int shortestDistanceM = 0; // direct distance from start/home (m)
+  int gpsHeadingCd = 9000; // 90.00° (east, first square side)
+
+  // Byte 31: selected_cam (layout / view / type) + range marker
+  int camLayout = camLayoutSingle;
+  int camView = camViewFront;
+  int camType = camTypeDay;
   int rangeMarkerOn = 0;
 
-  // vcu_subsystem_status (ICD bytes 25-28)
-  int aftMcHealth = icdHealthy;
-  int fwdMcHealth = icdHealthy;
-  int hvBatteryHealth = icdHealthy;
-  int lvBatteryHealth = icdHealthy;
-  int lvPduHealth = icdHealthy;
-  int dcDcHealth = icdHealthy;
-  int hvPduHealth = icdHealthy;
-  int fwdLeftMotorHealth = icdHealthy;
-  int aftLeftMotorHealth = icdHealthy;
-  int fwdRightMotorHealth = icdHealthy;
-  int aftRightMotorHealth = icdHealthy;
-  int mainComputeHealth = icdHealthy;
-  int lvChargerHealth = icdHealthy;
-  int vcuHealth = icdHealthy;
-
-  // comp_subsystem_status (ICD bytes 29-30)
-  int uhfRadioState = icdHealthy;
-  int lBandRadioState = 2; // ICD: 2=True/connected
-  int ethernetSwitchState = 2; // ICD: 2=True
-  int gnssState = icdHealthy;
-  int imuState = icdHealthy;
-  int lidar2dState = icdHealthy;
-  int lidar3dState = icdHealthy;
-
-  // UHF link (sensor_subsystem_health_2)
-  int uhfConnection = linkConnected;
-  int uhfLinkHealth = linkHealthy;
-
-  // L-band link (sensor_subsystem_health_3 bit fields)
-  int lBandConnection = linkConnected;
-  int lBandLinkHealth = linkHealthy;
-  int lBandSensorFaults = 0;
-
-  // Motor / MC faults
-  int motorFaults = 0;
-  int mcFaults1 = 0;
-  int pduFault = 0;
-  int hvBatteryFaults = 0;
-  int lvBatteryFaults = 0;
-
-  // Lights: 1=ON, 2=OFF
-  int headlights = pwrOn;
-  int aftLights = pwrOn;
-  int fogLights = pwrOff;
-
-  // Power rails (1=ON, 2=OFF)
-  int fwdMcPower = pwrOn;
-  int aftMcPower = pwrOn;
-  int dcDcPower = pwrOn;
-  int hvPduPower = pwrOn;
-  int lvPduPower = pwrOn;
-  int uhfPower = pwrOn;
-  int lBandPower = pwrOn;
-  int ethernetPower = pwrOn;
-  int gnssPower = pwrOn;
-  int imuPower = pwrOn;
-  int lidar2dPower = pwrOn;
-  int lidar3dPower = pwrOn;
-  int vcuPower = pwrOn;
-  int mainComputePower = pwrOn;
-  int secondaryComputePower = pwrOn;
-  int rgbdCameraPower = pwrOn;
-
-  // VCU / compute interface health
-  int vcuInterfaceHealth = 0;
-  int compInterfaceHealth1 = 0;
-  int secCompStatus = 0x003F; // interfaces active, secondary compute healthy
-  int compInterfaceHealth2 = 0x01FF; // interfaces + GMSL 1-8 active
-
+  // Bytes 32-40: home_location_status, home_lat, home_lon
   bool homeSet = false;
-  bool pathSaving = false;
-
-  // Home reported in UGV_SYSTEM_INFO — latched from GPS_RAW_INT on SET_HOME
   int homeLatE7 = 0;
   int homeLonE7 = 0;
 
-  // Camera health in sensor_subsystem_health_4: 1=Healthy per 2-bit field
-  int cameraHealthWord = 0x5555;
+  // Byte 41: tilt_limits (side_tilt_limit + max_climb_angle)
+  int sideTiltLimit = tilt10Deg;
+  int maxClimbAngle = tilt10Deg;
 
-  // GNSS / attitude simulation (square path around [orbitLat]/[orbitLon], not home)
-  int gpsLatE7 = orbitLat;
-  int gpsLonE7 = orbitLon;
-  double gpsPathDistanceM = 0.0; // meters traveled along square perimeter
-  int gpsAltMm = 920000; // 920 m MSL
-  int gpsHeadingCd = 9000; // 90.00° (east, first square side)
-  int gpsSpeedCms = 25; // 0.25 m/s while traversing square
-  double rollRad = 0.02;
-  double pitchRad = -0.01;
-  double yawRad = math.pi / 2;
-  double rollSpeedRad = 0.0;
+  // Byte 42: ugv_alerts bitmask
+  int ugvAlerts = 0;
+
+  // Local state for commands not echoed in UGV_SYSTEM_INFO v2.0
+  bool headlightsOn = true;
+  bool fogLightsOn = false;
+  bool aftLightsOn = true;
+  int remoteEStopCmd = 1; // 1=Disengaged, 2=Engaged, 3=Disabled
 }
 
 final _state = _MockUgvState();
-
-/// One uploaded waypoint. [latE7] / [lonE7] are MISSION_ITEM_INT x / y.
-class _MissionWaypoint {
-  _MissionWaypoint({required this.seq, required this.latE7, required this.lonE7});
-
-  final int seq;
-  final int latE7;
-  final int lonE7;
-}
-
-/// Vehicle side of the GCS mission upload.
-///
-/// GCS sends MISSION_COUNT, then answers each MISSION_REQUEST_INT with
-/// MISSION_ITEM_INT. This side stores whatever seq arrives (retries included)
-/// and sends MISSION_ACK only after 0..count-1 are all present. MISSION_START
-/// is ignored until that ack has been sent.
-class _MissionTransfer {
-  int expectedCount = 0;
-  final Map<int, _MissionWaypoint> items = {};
-  bool uploadAccepted = false;
-  bool executing = false;
-  Timer? retryTimer;
-
-  void reset(int count) {
-    retryTimer?.cancel();
-    retryTimer = null;
-    expectedCount = count;
-    items.clear();
-    uploadAccepted = false;
-    executing = false;
-  }
-
-  int? firstMissingSeq() {
-    for (var seq = 0; seq < expectedCount; seq++) {
-      if (!items.containsKey(seq)) return seq;
-    }
-    return null;
-  }
-}
-
-final _mission = _MissionTransfer();
 
 Future<void> main(List<String> args) async {
   final scenario = _parseArgs(args);
@@ -345,12 +263,11 @@ Future<void> main(List<String> args) async {
   }
   _healthScenario = scenario;
 
-  _bootTime = DateTime.now();
   _signatureManager = MavlinkSignatureManager(
     MavlinkSignatureConfig(
       secretKey: _mavlinkSecretKey,
       linkId: mavlinkLinkId,
-      // Match GCS acceptAll so signed COMMAND_LONG (SET_HOME) is never dropped.
+      // Match GCS acceptAll so signed COMMAND_LONG messages are never dropped.
       acceptPolicy: SignatureAcceptPolicy.acceptAll,
     ),
   );
@@ -365,7 +282,7 @@ Future<void> main(List<String> args) async {
   _socket.broadcastEnabled = true;
 
   print('╔══════════════════════════════════════╗');
-  print('║    Mock Vehicle UDP Server           ║');
+  print('║   Mock Vehicle UDP Server (ICD v2.0) ║');
   print('╠══════════════════════════════════════╣');
   print('║ Bound on        : 0.0.0.0:$serverPort║');
   print('║ Sending to GCS  : $gcsHost:$gcsPort  ║');
@@ -377,6 +294,12 @@ Future<void> main(List<String> args) async {
   );
   print('║ Health scenario : ${_healthScenario.name}║');
   print('╚══════════════════════════════════════╝');
+  print(
+    '[XML] Loaded dialect: '
+    'UGV_SYSTEM_INFO(id=${UgvSystemInfo.msgId}, len=${UgvSystemInfo.mavlinkEncodedLength}B, crc=${UgvSystemInfo.crcExtra}) '
+    'GCS_SW_CONFIG_INFO(id=${GcsSwConfigInfo.msgId}, len=${GcsSwConfigInfo.mavlinkEncodedLength}B, crc=${GcsSwConfigInfo.crcExtra}) '
+    'HC_VERSION_INFO(id=${HcVersionInfo.msgId}, len=${HcVersionInfo.mavlinkEncodedLength}B, crc=${HcVersionInfo.crcExtra})',
+  );
   print('Silvus radio: dart run bin/mock_radio_server.dart');
 
   await _startGstreamerVideo();
@@ -388,23 +311,16 @@ Future<void> main(List<String> args) async {
     _parser.parse(dg.data);
   });
 
+  // Ethernet ICD v2.0 §3.6.1.1: COMP_HEARTBEAT at 1 Hz.
   _timers.add(Timer.periodic(const Duration(seconds: 1), (_) {
     _sendCompHeartbeat();
   }));
 
+  // Ethernet ICD v2.0 §3.6.1.3: COMP_UGV_STATUS (UGV_SYSTEM_INFO) at 1 Hz.
   _timers.add(Timer.periodic(const Duration(seconds: 1), (_) {
+    _tickGpsMotion();
     _tickUgvSystemInfo();
     _send(_buildUgvSystemInfo());
-  }));
-
-  // ICD 5.1.7.2.2: COMP_SYSTEM_TIME is one-time at startup.
-  _sendSystemTime();
-
-  // ICD 5.1.7.2.3 / 5.1.7.2.4: GPS_RAW_INT + ATTITUDE at 10 Hz.
-  _timers.add(Timer.periodic(const Duration(milliseconds: 100), (_) {
-    _tickGpsMotion();
-    _sendGpsRawInt();
-    _sendAttitude();
   }));
 
   print('\nServer running. Press Ctrl+C to stop.\n');
@@ -434,8 +350,6 @@ Future<void> _shutdown() async {
     t.cancel();
   }
   _timers.clear();
-  _mission.retryTimer?.cancel();
-  _mission.retryTimer = null;
   try {
     _socket.close();
   } catch (_) {}
@@ -535,17 +449,16 @@ void _handleIncomingFrame(MavlinkFrame frame) {
     return;
   }
 
-  if (msg is MissionCount) {
-    _handleMissionCount(msg);
-    return;
-  }
-
-  if (msg is MissionItemInt) {
-    _handleMissionItemInt(msg);
-    return;
-  }
-
   if (msg is ManualControl) {
+    return;
+  }
+
+  if (msg is GcsSwConfigInfo) {
+    print(
+      '[CFG] GCS_SW_CONFIG_INFO received '
+      'docker=${msg.verGcsDockerImageMajor}.${msg.verGcsDockerImageMinor}.${msg.verGcsDockerImagePatch} '
+      'controller=${msg.verGcsControllerMajor}.${msg.verGcsControllerMinor}.${msg.verGcsControllerPatch}',
+    );
     return;
   }
 
@@ -582,89 +495,108 @@ void _handleCommandLong(CommandLong cmd, MavlinkFrame frame) {
   var stateChanged = false;
 
   switch (cmd.command) {
-    case cmdSetMode:
-      // ICD 5.1.6.2.5: param2=autonomy mode, param3=drive limit
+    case cmdActuationLimit:
+      // Ethernet ICD v2.0 §3.6.2.5 (GCS_ACT_LIM_COMMAND): param1=1, param2=limit (1..3).
+      // Serial ICD v2.0 §3.2.5.6 (HC_MODE_COMMAND): param1=1, param2=1, param3=limit (1..3).
       if (p1 == 1) {
-        if (p2 >= 1 && p2 <= 5) {
-          s.autonomyMode = p2;
+        final limit = (p3 >= actLimitLow && p3 <= actLimitHigh) ? p3 : p2;
+        if (limit >= actLimitLow && limit <= actLimitHigh) {
+          s.actuatorLimit = limit;
           stateChanged = true;
         }
-        if (p3 >= 1 && p3 <= 3) {
-          s.driveLimit = p3;
-          stateChanged = true;
-        }
-        print('[CMD] SET_MODE mode=$p2 limit=$p3');
+        print('[CMD] ACT_LIM limit=${s.actuatorLimit} (p2=$p2 p3=$p3)');
       }
     case cmdArmDisarm:
-      if (p1 >= 1 && p1 <= 3) {
-        s.armMode = p1;
+      // Ethernet ICD v2.0 §3.6.2.4 (GCS_ARM_COMMAND): 1=Disarmed, 2=Armed, 3=Override
+      if (p1 == 1) {
+        s.vehicleEnableState = enableDisarmed;
         stateChanged = true;
-        print('[CMD] ARM_DISARM mode=$p1 force=$p2');
-      }
-    case cmdDriveMode:
-      if (p1 >= 1 && p1 <= 3) {
-        s.driveMode = p1;
+        print('[CMD] ARM_DISARM Disarmed force=$p2');
+      } else if (p1 == 2 || p1 == 3) {
+        s.vehicleEnableState = enableArmed;
         stateChanged = true;
-        print('[CMD] DRIVE_MODE mode=$p1');
+        print('[CMD] ARM_DISARM Armed (raw=$p1) force=$p2');
       }
     case cmdLightControl:
-      if (p1 == 0 || p1 == 1) {
-        s.headlights = p1 == 1 ? pwrOn : pwrOff;
-        stateChanged = true;
-      }
-      if (p2 == 0 || p2 == 1) {
-        s.fogLights = p2 == 1 ? pwrOn : pwrOff;
-        stateChanged = true;
-      }
-      if (p3 == 0 || p3 == 1) {
-        s.aftLights = p3 == 1 ? pwrOn : pwrOff;
-        stateChanged = true;
-      }
+      // Ethernet ICD v2.0 §3.6.2.6 (GCS_LIGHT_CONTROL_COMMAND)
+      if (p1 == 0 || p1 == 1) s.headlightsOn = p1 == 1;
+      if (p2 == 0 || p2 == 1) s.fogLightsOn = p2 == 1;
+      if (p3 == 0 || p3 == 1) s.aftLightsOn = p3 == 1;
       print('[CMD] LIGHT_CONTROL head=$p1 fog=$p2 aft=$p3');
-    case cmdCameraMarker:
+    case cmdCamView:
+      // Ethernet ICD v2.0 §3.6.2.8 (GCS_CAM_VIEW_COMMAND) → selected_cam bitfield
       if (p1 >= 1 && p1 <= 6) {
-        s.selectedCameraStream = p1;
+        switch (p1) {
+          case 1: // Forward single camera
+            s.camLayout = camLayoutSingle;
+            s.camView = camViewFront;
+            s.camType = camTypeDay;
+          case 2: // Port camera
+            s.camLayout = camLayoutSingle;
+            s.camView = camViewLeft;
+            s.camType = camTypeDay;
+          case 3: // Starboard camera
+            s.camLayout = camLayoutSingle;
+            s.camView = camViewRight;
+            s.camType = camTypeDay;
+          case 4: // Aft camera
+            s.camLayout = camLayoutSingle;
+            s.camView = camViewRear;
+            s.camType = camTypeDay;
+          case 5: // Day/Night camera
+            s.camType = s.camType == camTypeDay ? camTypeNight : camTypeDay;
+          case 6: // Forward Composite / Quad camera
+            s.camLayout = camLayoutQuad;
+            s.camView = camViewFront;
+            s.camType = camTypeDay;
+        }
         stateChanged = true;
       }
       if (p2 == 0 || p2 == 1) {
         s.rangeMarkerOn = p2;
-        stateChanged = true;
       }
-      print('[CMD] CAMERA_MARKER stream=$p1 marker=$p2');
+      print(
+        '[CMD] CAM_VIEW stream=$p1 marker=$p2 → '
+        'layout=${s.camLayout} view=${s.camView} type=${s.camType}',
+      );
     case cmdRemoteEmergency:
+      // Ethernet ICD v2.0 §3.6.2.9 (GCS_REMOTE_EMERGENCY_COMMAND)
       if (p1 >= 1 && p1 <= 3) {
-        s.remoteEStop = p1;
+        s.remoteEStopCmd = p1;
+        s.mobilityState = p1 == 2 ? mobilityEstop : mobilityOperational;
         stateChanged = true;
-        print('[CMD] REMOTE_EMERGENCY state=$p1');
+        print('[CMD] REMOTE_EMERGENCY state=$p1 → mobility=${s.mobilityState}');
       }
+    case cmdSetTiltLimit:
+      // Ethernet ICD v2.0 §3.6.2.10 (GCS_SET_TILT_LIM_COMMAND)
+      if (p1 >= tilt5Deg && p1 <= tilt15Deg) {
+        s.sideTiltLimit = p1;
+        stateChanged = true;
+      }
+      if (p2 >= tilt5Deg && p2 <= tilt15Deg) {
+        s.maxClimbAngle = p2;
+        stateChanged = true;
+      }
+      print(
+        '[CMD] SET_TILT_LIM sideTilt=${s.sideTiltLimit} '
+        'maxClimb=${s.maxClimbAngle}',
+      );
     case cmdSetHome:
-      // ICD 5.1.6.2.12: param1=1 → latch current GPS_RAW_INT lat/lon as home
+      // Ethernet ICD v2.0 §3.6.2.11: param1=1 → latch current GNSS lat/lon as home
       if (p1 == 1) {
         s.homeSet = true;
         s.homeLatE7 = s.gpsLatE7;
         s.homeLonE7 = s.gpsLonE7;
         stateChanged = true;
         print(
-          '[CMD] SET_HOME latched GPS_RAW_INT → '
+          '[CMD] SET_HOME latched GNSS → '
           'lat=${s.homeLatE7} lon=${s.homeLonE7} '
           '(${s.homeLatE7 / 1e7}, ${s.homeLonE7 / 1e7})',
         );
       } else {
         print('[CMD] SET_HOME ignored — param1=$p1 (need 1)');
       }
-    case cmdOverrideSafety:
-      // ICD 5.1.6.2.13: enter arm override mode
-      s.armMode = 3;
-      stateChanged = true;
-      print('[CMD] OVERRIDE_SAFETY armMode=3 (Override)');
-    case cmdRth:
-      // ICD 5.1.6.2.14: accept RTH. No dedicated UGV_SYSTEM_INFO field;
-      // mock has no mission/path engine to follow home.
-      print('[CMD] RTH accepted (no UGV_SYSTEM_INFO change / no path follow)');
-    case cmdMissionStart:
-      _handleMissionStart(cmd);
     default:
-      // Only unknown command IDs reach here (Dart switch does not fall through).
       print('[CMD] unhandled cmd=${cmd.command}');
   }
 
@@ -676,7 +608,7 @@ void _handleCommandLong(CommandLong cmd, MavlinkFrame frame) {
 }
 
 void _sendCompHeartbeat() {
-  // COMP_HEARTBEAT to GCS (ICD 5.1.6.2.1): base_mode=0, custom_mode=0
+  // COMP_HEARTBEAT (Ethernet ICD v2.0 §3.6.1.1): base_mode=0, custom_mode=0
   _tickCount++;
   _send(Heartbeat(
     type: 18,
@@ -688,28 +620,19 @@ void _sendCompHeartbeat() {
   ));
 }
 
-void _sendSystemTime() {
-  final vehTime = _vehicleTimeUtc();
-  final bootMs = DateTime.now().difference(_bootTime).inMilliseconds;
-
-  _send(SystemTime(
-    timeUnixUsec: BigInt.from(vehTime.microsecondsSinceEpoch),
-    timeBootMs: bootMs,
-  ));
-}
-
-/// Advance square GPS path + COG at 1 Hz around fixed [orbitLat]/[orbitLon].
+/// Advance square GPS path + heading + distances at 1 Hz around [orbitLat]/[orbitLon].
 /// Home (SET_HOME) is independent — latching home must not move the GPS path.
 void _tickGpsMotion() {
   final s = _state;
   final half = gpsSquareHalfSideM;
   final sideLen = 2 * half;
   final perimeter = 4 * sideLen;
+  final stepM = gpsSquareSpeedMs * gpsTickSeconds;
 
-  s.gpsPathDistanceM =
-      (s.gpsPathDistanceM + gpsSquareSpeedMs * gpsTickSeconds) % perimeter;
+  s.gpsPathDistanceM = (s.gpsPathDistanceM + stepM) % perimeter;
+  s.totalDriveDistanceM += stepM;
 
-  // Sides CCW from NW corner: east → south → west → north
+  // Sides CW from NW corner: east → south → west → north
   final side = (s.gpsPathDistanceM / sideLen).floor();
   final along = s.gpsPathDistanceM - side * sideLen;
 
@@ -746,41 +669,13 @@ void _tickGpsMotion() {
   s.gpsLatE7 = (latDeg * 1e7).round();
   s.gpsLonE7 = (lonDeg * 1e7).round();
   s.gpsHeadingCd = (cogDeg * 100).round() % 36000;
-  s.gpsSpeedCms = (gpsSquareSpeedMs * 100).round(); // cm/s
-  s.yawRad = cogDeg * math.pi / 180;
-}
 
-void _sendGpsRawInt() {
-  final vehTime = _vehicleTimeUtc();
-  final s = _state;
-
-  _send(GpsRawInt(
-    timeUsec: BigInt.from(vehTime.microsecondsSinceEpoch),
-    lat: s.gpsLatE7,
-    lon: s.gpsLonE7,
-    alt: s.gpsAltMm,
-    eph: 120,
-    epv: 65535,
-    vel: s.gpsSpeedCms,
-    cog: s.gpsHeadingCd,
-    fixType: 3, // 3D fix
-    satellitesVisible: 14,
-  ));
-}
-
-void _sendAttitude() {
-  final bootMs = DateTime.now().difference(_bootTime).inMilliseconds;
-  final s = _state;
-
-  _send(Attitude(
-    timeBootMs: bootMs,
-    roll: s.rollRad,
-    pitch: s.pitchRad,
-    yaw: s.yawRad,
-    rollspeed: s.rollSpeedRad,
-    pitchspeed: 0,
-    yawspeed: 0,
-  ));
+  // Direct distance from home (if set) or orbit center (in meters)
+  final refLatDeg = (s.homeSet ? s.homeLatE7 : orbitLat) / 1e7;
+  final refLonDeg = (s.homeSet ? s.homeLonE7 : orbitLon) / 1e7;
+  final dNorth = (latDeg - refLatDeg) * metersPerDegLat;
+  final dEast = (lonDeg - refLonDeg) * metersPerDegLon;
+  s.shortestDistanceM = math.sqrt(dNorth * dNorth + dEast * dEast).round().clamp(0, 65535);
 }
 
 DateTime _vehicleTimeUtc() {
@@ -789,275 +684,58 @@ DateTime _vehicleTimeUtc() {
   );
 }
 
-// ── Build UGV_SYSTEM_INFO per ICD v1.4 + ugvcustom.xml ────────────────────
+// ── Build UGV_SYSTEM_INFO per Ethernet ICD v2.0 §3.6.1.3 ─────────────────
 UgvSystemInfo _buildUgvSystemInfo() {
   final s = _state;
 
-  final vcuStatus = _packFields(
-    [s.vcuOpState, s.chargerConnected, s.charging, s.towEngaged],
+  final healthStatus = _packFields(
+    [s.batteryHealth, s.motorHealth, s.sensorHealth, s.gnssState],
     [2, 2, 2, 2],
   );
 
-  final batterySoc = (s.hvBatterySoc << 8) | (s.lvBatterySoc & 0xFF);
-
-  final compMode1 = _packFields(
-    [s.autonomyMode, s.holdState, s.armMode, s.driveLimit, s.driveMode],
-    [4, 2, 2, 4, 4],
-  );
-
-  final compMode2 = _packFields(
+  final vehicleStatus = _packFields(
     [
-      s.vehicleEStop,
-      s.remoteEStop,
-      s.selectedCameraStream,
-      s.rangeMarkerOn,
+      s.vehicleEnableState,
+      s.actuatorLimit,
+      s.actuatorControlMode,
+      s.mobilityState,
     ],
-    [2, 2, 3, 1],
+    [2, 2, 2, 2],
   );
 
-  final vcuSubsystemStatus = _packFields(
-    [
-      s.aftMcHealth,
-      s.fwdMcHealth,
-      s.hvBatteryHealth,
-      s.lvBatteryHealth,
-      s.lvPduHealth,
-      s.dcDcHealth,
-      s.hvPduHealth,
-      s.fwdLeftMotorHealth,
-      s.aftLeftMotorHealth,
-      s.fwdRightMotorHealth,
-      s.aftRightMotorHealth,
-      s.mainComputeHealth,
-      s.lvChargerHealth,
-      s.vcuHealth,
-    ],
-    [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+  final selectedCam = _packFields(
+    [s.camLayout, s.camView, s.camType],
+    [2, 3, 3],
   );
 
-  final compSubsystemStatus = _packFields(
-    [
-      s.uhfRadioState,
-      s.lBandRadioState,
-      s.ethernetSwitchState,
-      s.gnssState,
-      s.imuState,
-      s.lidar2dState,
-      s.lidar3dState,
-    ],
-    [2, 2, 2, 2, 2, 2, 2],
-  );
-
-  // ICD sensor_subsystem_health_2: UHF connection, UHF link health, RGBD camera
-  final sensorSubsystemHealth2 = _packFields(
-    [s.uhfConnection, s.uhfLinkHealth, icdHealthy],
-    [2, 2, 2],
-  );
-
-  final sensorSubsystemHealth3 = _packLBandHealth(
-    faultBits: s.lBandSensorFaults,
-    connection: s.lBandConnection,
-    linkHealth: s.lBandLinkHealth,
-  );
-
-  final vcuSubsystemPowerState1 = _packFields(
-    [
-      s.fwdMcPower,
-      s.aftMcPower,
-      s.dcDcPower,
-      s.hvPduPower,
-      s.lvPduPower,
-      s.uhfPower,
-      s.lBandPower,
-      s.ethernetPower,
-      s.gnssPower,
-      s.imuPower,
-      s.lidar2dPower,
-      s.lidar3dPower,
-      s.vcuPower,
-      s.mainComputePower,
-      s.secondaryComputePower,
-      s.rgbdCameraPower,
-    ],
-    [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
-  );
-
-  final vcuPowerSubsystemState2 = _packFields(
-    [s.headlights, s.aftLights, s.fogLights],
-    [2, 2, 2],
-  );
-
-  final homeLocation = _packFields(
-    [s.homeSet ? 1 : 0, s.pathSaving ? 1 : 0],
-    [1, 1],
+  final tiltLimits = _packFields(
+    [s.sideTiltLimit, s.maxClimbAngle],
+    [4, 4],
   );
 
   return UgvSystemInfo(
-    vcuStatus: vcuStatus,
-    batterySoc: batterySoc,
-    compMode1: compMode1,
-    compMode2: compMode2,
-    sensorSubsystemHealth1: 0,
-    sensorSubsystemHealth2: sensorSubsystemHealth2,
-    sensorSubsystemHealth3: sensorSubsystemHealth3,
-    sensorSubsystemHealth4: s.cameraHealthWord,
-    vcuSubsystemStatus: vcuSubsystemStatus,
-    compSubsystemStatus: compSubsystemStatus,
-    vcuSubsystemPowerState1: vcuSubsystemPowerState1,
-    vcuPowerSubsystemState2: vcuPowerSubsystemState2,
-    motorFaults: s.motorFaults,
-    validityMotorFaults: 0,
-    mcFaults1: s.mcFaults1,
-    mcFaults2: 0,
-    contactorFault: 0,
-    pduFault: s.pduFault,
-    powerSubsystemFaults1: s.hvBatteryFaults,
-    powerSubsystemFaults2: s.lvBatteryFaults,
-    vcuInterfaceHealth: s.vcuInterfaceHealth,
-    secCompStatus: s.secCompStatus,
-    compInterfaceHealth1: s.compInterfaceHealth1,
-    compInterfaceHealth2: s.compInterfaceHealth2,
-    homeLocation: homeLocation,
-    lat: s.homeSet ? s.homeLatE7 : 0,
-    lon: s.homeSet ? s.homeLonE7 : 0,
-  );
-}
-
-// ── Mission upload (vehicle side of the GCS handshake) ───────────────────
-
-bool _addressedToVehicle(int targetSystem, int targetComponent, {bool allowBroadcast = false}) {
-  final systemOk = targetSystem == vehicleSysId || (allowBroadcast && targetSystem == 0);
-  final componentOk =
-      targetComponent == vehicleCompId || (allowBroadcast && targetComponent == 0);
-  return systemOk && componentOk;
-}
-
-void _handleMissionCount(MissionCount msg) {
-  if (!_addressedToVehicle(msg.targetSystem, msg.targetComponent, allowBroadcast: true)) {
-    print(
-      '[MISSION] COUNT ignored — want $vehicleSysId/$vehicleCompId or broadcast '
-      '(got ${msg.targetSystem}/${msg.targetComponent})',
-    );
-    return;
-  }
-
-  _mission.reset(msg.count);
-  print('[MISSION] COUNT=${msg.count} — requesting items');
-
-  if (msg.count == 0) {
-    _sendMissionAck();
-    return;
-  }
-
-  _requestNextMissingItem();
-}
-
-void _handleMissionItemInt(MissionItemInt msg) {
-  if (!_addressedToVehicle(msg.targetSystem, msg.targetComponent)) {
-    print(
-      '[MISSION] ITEM ignored — want $vehicleSysId/$vehicleCompId '
-      '(got ${msg.targetSystem}/${msg.targetComponent})',
-    );
-    return;
-  }
-
-  if (_mission.expectedCount == 0 || _mission.uploadAccepted) {
-    print('[MISSION] ITEM seq=${msg.seq} ignored — no upload in progress');
-    return;
-  }
-
-  if (msg.seq >= _mission.expectedCount) {
-    print(
-      '[MISSION] ITEM seq=${msg.seq} ignored — count=${_mission.expectedCount}',
-    );
-    return;
-  }
-
-  // Store by seq. A retry or an out-of-order reply overwrites that slot.
-  _mission.items[msg.seq] = _MissionWaypoint(
-    seq: msg.seq,
-    latE7: msg.x,
-    lonE7: msg.y,
-  );
-  print(
-    '[MISSION] ITEM seq=${msg.seq} '
-    'lat=${msg.x / 1e7} lon=${msg.y / 1e7} '
-    '(${_mission.items.length}/${_mission.expectedCount})',
-  );
-
-  if (_mission.firstMissingSeq() == null) {
-    _mission.retryTimer?.cancel();
-    _mission.retryTimer = null;
-    _sendMissionAck();
-    return;
-  }
-
-  _requestNextMissingItem();
-}
-
-void _requestNextMissingItem() {
-  final seq = _mission.firstMissingSeq();
-  if (seq == null || _mission.uploadAccepted) return;
-
-
-  _send(MissionRequestInt(
-    seq: seq,
-    targetSystem: gcsSysId,
-    targetComponent: gcsCompId,
-  ));
-  print('[MISSION] REQUEST seq=$seq');
-
-  _mission.retryTimer?.cancel();
-  _mission.retryTimer = Timer(missionRequestRetry, () {
-    if (_mission.uploadAccepted || _mission.firstMissingSeq() == null) return;
-    print('[MISSION] retry');
-    _requestNextMissingItem();
-  });
-}
-
-void _sendMissionAck() {
-  if (_mission.uploadAccepted) return;
-  _mission.uploadAccepted = true;
-  _send(MissionAck(
-    targetSystem: gcsSysId,
-    targetComponent: gcsCompId,
-    type: mavMissionAccepted,
-  ));
-  print(
-    '[MISSION] ACK accepted (${_mission.items.length} items) — '
-    'MISSION_START will be honored',
-  );
-}
-
-void _handleMissionStart(CommandLong cmd) {
-  if (!_mission.uploadAccepted) {
-    print('[CMD] MISSION_START ignored — upload not accepted yet');
-    return;
-  }
-
-  final first = cmd.param1.round();
-  final last = cmd.param2.round();
-  _mission.executing = true;
-  print(
-    '[CMD] MISSION_START first=$first last=$last '
-    '(${_mission.items.length} waypoints stored)',
+    healthStatus: healthStatus,
+    batterySoc: s.hvBatterySoc.clamp(0, 100),
+    vehicleStatus: vehicleStatus,
+    imuRoll: s.imuRollDeg100,
+    imuPitch: s.imuPitchDeg100,
+    gnssHeading: s.gpsHeadingCd,
+    driveDistance: s.totalDriveDistanceM.round().clamp(0, 65535),
+    shortestDistance: s.shortestDistanceM,
+    gnssLat: s.gpsLatE7,
+    gnssLon: s.gpsLonE7,
+    selectedCam: selectedCam,
+    homeLocationStatus: s.homeSet ? 1 : 0,
+    homeLat: s.homeSet ? s.homeLatE7 : 0,
+    homeLon: s.homeSet ? s.homeLonE7 : 0,
+    tiltClimbLimits: tiltLimits,
+    ugvAlerts: s.ugvAlerts,
   );
 }
 
 // ── Serialize + send ─────────────────────────────────────────────────────
 bool _isHighRateMessage(MavlinkMessage message) {
-  return message is GpsRawInt ||
-      message is Attitude ||
-      message is ManualControl;
-}
-
-/// Mission handshake only. Other TX stays quiet.
-bool _isMissionMessage(MavlinkMessage message) {
-  return message is MissionCount ||
-      message is MissionRequestInt ||
-      message is MissionItemInt ||
-      message is MissionAck ||
-      (message is CommandLong && message.command == cmdMissionStart);
+  return message is ManualControl;
 }
 
 bool _shouldLogMessage(MavlinkMessage message) {
@@ -1111,16 +789,14 @@ int _send(MavlinkMessage message) {
     );
     final bytes = frame.serialize();
     final sent = _socket.send(bytes.buffer.asUint8List(), _gcsAddress, gcsPort);
-    if (_isMissionMessage(message)) {
-      _logMavlink(
-        direction: 'TX',
-        message: message,
-        systemId: vehicleSysId,
-        componentId: vehicleCompId,
-        sequence: seq,
-        bytes: sent,
-      );
-    }
+    _logMavlink(
+      direction: 'TX',
+      message: message,
+      systemId: vehicleSysId,
+      componentId: vehicleCompId,
+      sequence: seq,
+      bytes: sent,
+    );
     return sent;
   } catch (e) {
     print('[ERR] Send failed: $e');
@@ -1132,73 +808,25 @@ int _send(MavlinkMessage message) {
 void _tickUgvSystemInfo() {
   final s = _state;
 
-  // Reset to healthy baseline
-  s.aftMcHealth = icdHealthy;
-  s.fwdMcHealth = icdHealthy;
-  s.hvBatteryHealth = icdHealthy;
-  s.lvBatteryHealth = icdHealthy;
-  s.lvPduHealth = icdHealthy;
-  s.dcDcHealth = icdHealthy;
-  s.hvPduHealth = icdHealthy;
-  s.fwdLeftMotorHealth = icdHealthy;
-  s.aftLeftMotorHealth = icdHealthy;
-  s.fwdRightMotorHealth = icdHealthy;
-  s.aftRightMotorHealth = icdHealthy;
-  s.mainComputeHealth = icdHealthy;
-  s.lvChargerHealth = icdHealthy;
-  s.vcuHealth = icdHealthy;
+  // Reset health & alert overlays to healthy baseline (command-driven fields persist)
+  s.batteryHealth = icdHealthy;
+  s.motorHealth = icdHealthy;
+  s.sensorHealth = icdHealthy;
+  s.gnssState = gnssOn;
+  s.ugvAlerts = 0;
 
-  s.uhfRadioState = icdHealthy;
-  s.lBandRadioState = 2;
-  s.ethernetSwitchState = 2;
-  s.gnssState = icdHealthy;
-  s.imuState = icdHealthy;
-  s.lidar2dState = icdHealthy;
-  s.lidar3dState = icdHealthy;
-
-  s.uhfConnection = linkConnected;
-  s.uhfLinkHealth = linkHealthy;
-
-  s.lBandConnection = linkConnected;
-  s.lBandLinkHealth = linkHealthy;
-  s.lBandSensorFaults = 0;
-
-  s.motorFaults = 0;
-  s.mcFaults1 = 0;
-  s.pduFault = 0;
-  s.hvBatteryFaults = 0;
-  s.lvBatteryFaults = 0;
-  s.vcuInterfaceHealth = 0;
-  s.compInterfaceHealth1 = 0;
-  s.secCompStatus = 0x003F;
-  s.compInterfaceHealth2 = 0x01FF;
-  s.cameraHealthWord = 0x5555;
-
-  // Keep command-driven fields (arm, drive mode/limit, remote estop, lights,
-  // camera stream, home) — only health/fault overlays are reset each tick.
-  s.vcuOpState = vcuDrive;
-  s.chargerConnected = 0;
-  s.charging = 0;
-  s.towEngaged = 0;
-  // gpsSpeedCms / lat-lon are owned by _tickGpsMotion (slow square path)
-  s.rollSpeedRad = 0.0;
-
-  // Slowly drain batteries
-  s.lvBatterySoc = (s.lvBatterySoc > 20) ? s.lvBatterySoc - 1 : 85;
+  // Slowly drain HV battery
   s.hvBatterySoc = (s.hvBatterySoc > 15) ? s.hvBatterySoc - 1 : 90;
 
-  // Gentle attitude drift for IMU telemetry
-  s.yawRad = (s.yawRad + 0.002) % (2 * math.pi);
-  s.rollRad = 0.02 * math.sin(_tickCount * 0.1);
-  s.pitchRad = -0.01 * math.cos(_tickCount * 0.1);
+  // Gentle roll/pitch oscillation (deg * 100)
+  s.imuRollDeg100 = (200 * math.sin(_tickCount * 0.1)).round();
+  s.imuPitchDeg100 = (-100 * math.cos(_tickCount * 0.1)).round();
 
   if (_healthScenario == HealthScenario.cycle) {
-    // Legacy demo: rotates mode/arm/faults — will overwrite command state.
     _applyCycleScenario(s);
   } else {
     switch (_healthScenario) {
       case HealthScenario.success:
-        // Baseline already healthy; command-driven modes persist.
         break;
       case HealthScenario.partial:
         _applyPartialFailure(s);
@@ -1214,32 +842,15 @@ void _tickUgvSystemInfo() {
 
 /// Figma partial error: Battery ✓, Motor ✗, Sensor ✓.
 void _applyPartialFailure(_MockUgvState s) {
-  s.fwdLeftMotorHealth = icdFaulty;
-  s.motorFaults = _packMotorFaults(
-    aftPort: 0,
-    aftStbd: 0,
-    fwdPort: 0x20,
-    fwdStbd: 0,
-  );
+  s.motorHealth = icdFaulty;
 }
 
 /// Figma complete error: Battery ✗, Motor ✗, Sensor ✗.
 void _applyCompleteFailure(_MockUgvState s) {
-  s.hvBatteryHealth = icdFaulty;
-  s.hvBatteryFaults = 1 << 3;
-
-  s.fwdMcHealth = icdFaulty;
-  s.mcFaults1 = 1 << 3;
-  s.fwdLeftMotorHealth = icdFaulty;
-  s.motorFaults = _packMotorFaults(
-    aftPort: 0,
-    aftStbd: 0,
-    fwdPort: 0x20,
-    fwdStbd: 0,
-  );
-
-  s.gnssState = icdFaulty;
-  s.cameraHealthWord = 0x55A5; // port camera faulty
+  s.batteryHealth = icdFaulty;
+  s.motorHealth = icdFaulty;
+  s.sensorHealth = icdFaulty;
+  s.ugvAlerts = alertGnssFaulty | alertLBandFaulty;
 }
 
 /// Legacy 30 s rotating mode + fault phases.
@@ -1248,76 +859,40 @@ void _applyCycleScenario(_MockUgvState s) {
 
   // ── Mode / arm cycling ───────────────────────────────────────────────
   if (phase < 10) {
-    s.autonomyMode = 1;
-    s.holdState = 1;
-    s.armMode = 2;
-    s.driveLimit = 1;
-    s.driveMode = 1;
-    s.vcuOpState = vcuDrive;
+    s.vehicleEnableState = enableArmed;
+    s.actuatorLimit = actLimitLow;
+    s.actuatorControlMode = actModeSpeed;
+    s.mobilityState = mobilityOperational;
   } else if (phase < 20) {
-    s.autonomyMode = 2;
-    s.holdState = 2;
-    s.armMode = 2;
-    s.driveLimit = 2;
-    s.driveMode = 2;
-    s.vcuOpState = vcuKeyOn;
-    s.chargerConnected = 1;
-    s.charging = 1;
+    s.vehicleEnableState = enableArmed;
+    s.actuatorLimit = actLimitMedium;
+    s.actuatorControlMode = actModeTorque;
+    s.mobilityState = mobilityOperational;
   } else {
-    s.autonomyMode = 1;
-    s.holdState = 1;
-    s.armMode = 1;
-    s.driveLimit = 3;
-    s.driveMode = 1;
-    s.vcuOpState = vcuIdle;
-    s.towEngaged = 1;
+    s.vehicleEnableState = enableDisarmed;
+    s.actuatorLimit = actLimitHigh;
+    s.actuatorControlMode = actModeSpeed;
+    s.mobilityState = mobilityTow;
   }
 
-  // ── Fault scenarios ────────────────────────────────────────────────────
+  // ── Fault / alert scenarios ──────────────────────────────────────────
   if (phase >= 5 && phase < 10) {
-    s.fwdLeftMotorHealth = icdFaulty;
-    s.motorFaults = _packMotorFaults(
-      aftPort: 0,
-      aftStbd: 0,
-      fwdPort: 0x20,
-      fwdStbd: 0,
-    );
+    s.motorHealth = icdFaulty;
   } else if (phase >= 10 && phase < 15) {
-    s.uhfRadioState = icdFaulty;
-    s.uhfConnection = linkConnected;
-    s.uhfLinkHealth = linkDegraded;
+    s.ugvAlerts = alertLBandDegraded;
   } else if (phase >= 15 && phase < 20) {
-    s.dcDcHealth = icdFaulty;
+    s.batteryHealth = icdFaulty;
+    s.ugvAlerts = alertStorage70;
   } else if (phase >= 20 && phase < 25) {
-    s.hvBatteryHealth = icdFaulty;
-    s.hvBatteryFaults = 1 << 3;
-    s.mcFaults1 = 1 << 3;
-    s.fwdMcHealth = icdFaulty;
+    s.sensorHealth = icdFaulty;
+    s.ugvAlerts = alertGnssDegraded;
   } else if (phase >= 25) {
-    s.mainComputeHealth = icdFaulty;
-    s.compInterfaceHealth1 = 1;
-    s.secCompStatus = 0x0240; // secondary compute faulty
-    s.pduFault = 0x0F;
-    s.vehicleEStop = 2;
-    s.headlights = pwrOff;
-    s.fogLights = pwrOn;
-    s.cameraHealthWord = 0x55A5; // port camera faulty
+    s.mobilityState = mobilityEstop;
+    s.ugvAlerts = alertNoTimeSync | alertStorage100;
   }
 }
 
-// ── Bit-field helpers ─────────────────────────────────────────────────────
-
-/// Pack L-band sensor_subsystem_health_3 per ugvcustom.xml bytes 19-21.
-int _packLBandHealth({
-  required int faultBits,
-  required int connection,
-  required int linkHealth,
-}) {
-  var word = faultBits & 0x1FFF;
-  word |= (connection & 0x3) << 13;
-  word |= (linkHealth & 0x3) << 16;
-  return word;
-}
+// ── Bit-field helper ──────────────────────────────────────────────────────
 
 /// Pack a list of integer field values at given bit widths (LSB first).
 int _packFields(List<int> values, List<int> widths) {
@@ -1329,17 +904,4 @@ int _packFields(List<int> values, List<int> widths) {
     shift += widths[i];
   }
   return result;
-}
-
-/// Pack four motor fault bytes into motor_faults uint32 (ICD bytes 36-39).
-int _packMotorFaults({
-  required int aftPort,
-  required int aftStbd,
-  required int fwdPort,
-  required int fwdStbd,
-}) {
-  return (aftPort & 0xFF) |
-      ((aftStbd & 0xFF) << 8) |
-      ((fwdPort & 0xFF) << 16) |
-      ((fwdStbd & 0xFF) << 24);
 }

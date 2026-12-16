@@ -19,8 +19,14 @@ dependencies:
   scout_mavlink_dart:
     git:
       url: https://github.com/newspaceresearch-ugv/scout-td0-mavlink-data-model-generator.git
-      ref: v1.6.0
+      ref: improvements/v2_icd
       path: packages/scout_mavlink_dart
+
+# Local override for testing before improvements/v2_icd is pushed to GitHub.
+# Remove this block after pushing improvements/v2_icd.
+dependency_overrides:
+  scout_mavlink_dart:
+    path: ../scout-td0-mavlink-data-model-generator/packages/scout_mavlink_dart
 
 dev_dependencies:
   flutter_test:
