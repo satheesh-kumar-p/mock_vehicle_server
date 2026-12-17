@@ -455,9 +455,13 @@ void _handleIncomingFrame(MavlinkFrame frame) {
 
   if (msg is GcsSwConfigInfo) {
     print(
-      '[CFG] GCS_SW_CONFIG_INFO received '
+      '[CFG] GCS_SW_CONFIG_INFO response '
+      'timestamp=${msg.timestamp} '
       'docker=${msg.verGcsDockerImageMajor}.${msg.verGcsDockerImageMinor}.${msg.verGcsDockerImagePatch} '
-      'controller=${msg.verGcsControllerMajor}.${msg.verGcsControllerMinor}.${msg.verGcsControllerPatch}',
+      'preid=${msg.verGcsDockerImagePreid} build=${msg.verGcsDockerImageBuild} '
+      'controller=${msg.verGcsControllerMajor}.${msg.verGcsControllerMinor}.${msg.verGcsControllerPatch} '
+      'preid=${msg.verGcsControllerPreid} build=${msg.verGcsControllerBuild} '
+      'checksum0=${msg.checksumGcsDockerImage.isEmpty ? -1 : msg.checksumGcsDockerImage.first}',
     );
     return;
   }
