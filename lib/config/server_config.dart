@@ -5,11 +5,20 @@
 class ServerConfig {
   const ServerConfig._();
 
-  // ── MAVLink vehicle UDP (RadioConfig.host / mavlinkHost / port / mavlinkPort)
-  static const String gcsHost = '127.0.0.1'; // RadioConfig.host
-  static const String mavlinkHost = '127.0.0.1'; // RadioConfig.mavlinkHost
-  static const int gcsPort = 7500; // RadioConfig.port
-  static const int vehicleUdpPort = 7000; // RadioConfig.mavlinkPort
+  // ── MAVLink vehicle UDP (Ethernet ICD v2.0 §3.2.1) ──────────────────────
+  /// GCS listen address. The app binds this address, so telemetry is sent
+  /// here. A datagram to 255.255.255.255 is not delivered to that socket.
+  static const String gcsHost = '10.10.10.60';
+
+  /// GCS L-band radio. GCS control commands are UDP-broadcast to [vehicleUdpPort].
+  static const String mavlinkHost = '10.10.10.41';
+
+  /// Where the GCS broadcasts control commands. The mock binds 0.0.0.0 so it
+  /// receives them; the GCS does not use this address for telemetry.
+  static const String mavlinkBroadcastAddress = '255.255.255.255';
+
+  static const int gcsPort = 7500;
+  static const int vehicleUdpPort = 7000;
 
   static const int vehicleSysId = 1;
   static const int vehicleCompId = 191;

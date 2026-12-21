@@ -9,7 +9,8 @@ import 'package:scout_mavlink_dart/scout_mavlink_dart.dart';
 
 // ── CONFIG (mirrors scout-td0-GCS RadioConfig in app_constants.dart) ─────
 // Silvus radio mock runs separately: dart run bin/mock_radio_server.dart
-const String gcsHost = ServerConfig.mavlinkHost;
+const String gcsHost = ServerConfig.gcsHost;
+const String radioHost = ServerConfig.mavlinkHost;
 const int gcsPort = ServerConfig.gcsPort;
 const int serverPort = ServerConfig.vehicleUdpPort;
 
@@ -278,22 +279,21 @@ Future<void> main(List<String> args) async {
 
   _parser.stream.listen(_handleIncomingFrame);
 
+  // Bind INADDR_ANY so UDP broadcasts to port 7000 are delivered.
+  // A socket bound only to 10.10.10.41 does not receive 255.255.255.255.
   _socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, serverPort);
   _socket.broadcastEnabled = true;
 
-  print('╔══════════════════════════════════════╗');
-  print('║   Mock Vehicle UDP Server (ICD v2.0) ║');
-  print('╠══════════════════════════════════════╣');
-  print('║ Bound on        : 0.0.0.0:$serverPort║');
-  print('║ Sending to GCS  : $gcsHost:$gcsPort  ║');
-  print('║ Vehicle sys/comp: $vehicleSysId / $vehicleCompId ║');
-  print('║ Clock offset    : ${vehicleClockOffsetMs}ms║');
+  print('Mock Vehicle UDP Server (ICD v2.0)');
+  print('  Listen           : 0.0.0.0:$serverPort (ICD radio $radioHost)');
+  print('  Send             : $gcsHost:$gcsPort');
+  print('  Vehicle sys/comp : $vehicleSysId / $vehicleCompId');
+  print('  Clock offset     : ${vehicleClockOffsetMs}ms');
   print(
-    '║ Video RTP       : ${ServerConfig.videoStreamHost}:'
-    '${ServerConfig.videoStreamPort}║',
+    '  Video RTP        : ${ServerConfig.videoStreamHost}:'
+    '${ServerConfig.videoStreamPort}',
   );
-  print('║ Health scenario : ${_healthScenario.name}║');
-  print('╚══════════════════════════════════════╝');
+  print('  Health scenario  : ${_healthScenario.name}');
   print(
     '[XML] Loaded dialect: '
     'UGV_SYSTEM_INFO(id=${UgvSystemInfo.msgId}, len=${UgvSystemInfo.mavlinkEncodedLength}B, crc=${UgvSystemInfo.crcExtra}) '
@@ -612,7 +612,8 @@ void _handleCommandLong(CommandLong cmd, MavlinkFrame frame) {
 }
 
 void _sendCompHeartbeat() {
-  // COMP_HEARTBEAT (Ethernet ICD v2.0 §3.6.1.1): base_mode=0, custom_mode=0
+  // COMP_HEARTBEAT (Ethernet ICD v2.0 §3.6.1.1): base_mode=0, custom_mode=0.
+  // Framing is selected in [_send]: this message is MAVLink v1, signature NA.
   _tickCount++;
   _send(Heartbeat(
     type: 18,
@@ -781,20 +782,41 @@ void _logMavlink({
   );
 }
 
+/// Ethernet ICD v2.0 framing.
+///
+/// HEARTBEAT (§3.6.1.1, §3.6.2.2) and TIMESYNC (§3.6.1.2, §3.6.2.3) are
+/// MAVLink v1, signature NA, 17 and 26 bytes on the wire. The GCS parser is
+/// created with no signing key and drops a signed frame, so a signed
+/// heartbeat never counts as received.
+///
+/// Every other message in this dialect (UGV_SYSTEM_INFO, COMMAND_LONG,
+/// GCS_SW_CONFIG_INFO, MANUAL_CONTROL) is MAVLink v2 with a 13-byte signature.
+bool _icdFrameIsUnsignedV1(MavlinkMessage message) {
+  return message.mavlinkMessageId == Heartbeat.msgId ||
+      message.mavlinkMessageId == Timesync.msgId;
+}
+
 int _send(MavlinkMessage message) {
   try {
     final seq = _sequence++ & 0xFF;
-    final frame = MavlinkFrame.v2(
-      seq,
-      vehicleSysId,
-      vehicleCompId,
-      message,
-      signatureManager: _signatureManager,
-    );
+    final unsignedV1 = _icdFrameIsUnsignedV1(message);
+    final frame = unsignedV1
+        ? MavlinkFrame.v1(seq, vehicleSysId, vehicleCompId, message)
+        : MavlinkFrame.v2(
+            seq,
+            vehicleSysId,
+            vehicleCompId,
+            message,
+            signatureManager: _signatureManager,
+          );
     final bytes = frame.serialize();
-    final sent = _socket.send(bytes.buffer.asUint8List(), _gcsAddress, gcsPort);
+    final sent = _socket.send(
+      bytes.buffer.asUint8List(),
+      _gcsAddress,
+      gcsPort,
+    );
     _logMavlink(
-      direction: 'TX',
+      direction: unsignedV1 ? 'TX v1' : 'TX v2 signed',
       message: message,
       systemId: vehicleSysId,
       componentId: vehicleCompId,

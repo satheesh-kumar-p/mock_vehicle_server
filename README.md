@@ -22,7 +22,14 @@ dart run bin/mock_vehicle_server.dart --state=failure
 dart run bin/mock_vehicle_server.dart --state=cycle
 ```
 
-Listens on UDP `7000`, sends to GCS on `7500` (see `lib/config/server_config.dart`).
+Listens on UDP `7000` and sends telemetry to `10.10.10.60:7500`
+(the address the GCS binds). See `lib/config/server_config.dart`.
+
+`COMP_HEARTBEAT` and `COMP_TIMESYNC_RESP` are unsigned MAVLink v1
+(17-byte heartbeat: CRC, no signature). A GCS parser created with no signing
+key accepts that heartbeat and drops a signed one. `UGV_SYSTEM_INFO` and the
+command messages stay signed MAVLink v2, which is what ICD v2.0 specifies for
+those messages.
 
 On start it also launches a GStreamer H.264 RTP test pattern to `udp://127.0.0.1:5000`
 (`gst-launch-1.0` must be on `PATH`).
@@ -45,12 +52,18 @@ GCS maps `UGV_SYSTEM_INFO` into Battery / Motor / Sensor POST rows. Use `--state
 static const AppNetworkProfile profile = AppNetworkProfile.mock;
 ```
 
-| Direction | Mock profile | Production profile |
-|-----------|--------------|--------------------|
-| GCS → vehicle | `127.0.0.1:7000` | `192.168.168.98:7000` |
-| Vehicle → GCS | `127.0.0.1:7500` | bind `0.0.0.0:7500` |
+| Direction | Address |
+|-----------|---------|
+| GCS → mock (control) | UDP broadcast, mock listens on `0.0.0.0:7000` |
+| Mock → GCS (heartbeat and status) | `10.10.10.60:7500` |
 
-With production selected, telemetry can still appear (mock → localhost:7500) while SET_HOME / other commands go to the real vehicle IP and never hit the mock.
+The GCS binds `10.10.10.60:7500`. A packet sent to `255.255.255.255:7500` is not delivered to that socket, so telemetry is addressed to `10.10.10.60`.
+
+If the bind fails and the link stays disconnected, this machine does not have that address yet:
+
+```bash
+sudo ip addr add 10.10.10.60/32 dev lo
+```
 
 ### ICD v2.0 MAVLink compliance (Ethernet ICD §3.6 & Serial ICD §3.2.4)
 
@@ -58,8 +71,8 @@ Dialect: `scout_mavlink_dart` **`improvements/v2_icd`** (same package as GCS).
 
 | ICD | Message | ID / cmd | Rate / notes |
 |-----|---------|----------|--------------|
-| 3.6.1.1 | COMP_HEARTBEAT (`HEARTBEAT`) | 0 | 1 Hz outbound |
-| 3.6.1.2 | COMP_TIMESYNC_RESP (`TIMESYNC`) | 111 | reply when `tc1==0` |
+| 3.6.1.1 | COMP_HEARTBEAT (`HEARTBEAT`) | 0 | 1 Hz outbound, MAVLink v1, no signature |
+| 3.6.1.2 | COMP_TIMESYNC_RESP (`TIMESYNC`) | 111 | reply when `tc1==0`, MAVLink v1, no signature |
 | 3.6.1.3 | COMP_UGV_STATUS (`UGV_SYSTEM_INFO`) | 50001 | 1 Hz, 33-byte payload (health, SoC, vehicle status, IMU roll/pitch, GNSS heading/lat/lon, distances, camera, home, tilt limits, alerts) |
 | 3.6.2.1 | GCS_SW_CONFIG_INFO | 18000 | one-time inbound (logged) |
 | 3.6.2.2 | GCS_HEARTBEAT (`HEARTBEAT`) | 0 | 1 Hz inbound |

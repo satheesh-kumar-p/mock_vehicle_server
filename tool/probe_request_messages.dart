@@ -16,12 +16,13 @@ import 'package:scout_mavlink_dart/scout_mavlink_dart.dart';
 /// Then:
 ///   dart run tool/probe_request_messages.dart
 ///
-/// Listens on UDP 7500 (the mock always replies there). Stop anything else
+/// Listens on UDP 7500 (the mock sends telemetry to 10.10.10.60:7500). Stop anything else
 /// bound to that port, including the GCS, before running this.
 
-const _vehicleHost = ServerConfig.mavlinkHost;
 const _vehiclePort = ServerConfig.vehicleUdpPort;
 const _gcsPort = ServerConfig.gcsPort;
+final InternetAddress _broadcast =
+    InternetAddress(ServerConfig.mavlinkBroadcastAddress);
 
 const _cmdActuationLimit = 176;
 const _cmdSetHome = 179;
@@ -32,8 +33,9 @@ const _cmdRemoteEmergency = 31904;
 const _cmdSetTiltLimit = 31905;
 
 
-/// Same signing key as bin/mock_vehicle_server.dart. The mock signs every
-/// outbound frame, and the parser drops signed frames when no key is set.
+/// Same signing key as bin/mock_vehicle_server.dart. HEARTBEAT and TIMESYNC
+/// are unsigned MAVLink v1. Other outbound frames are signed MAVLink v2, and
+/// a parser with no key drops those signed frames.
 final Uint8List _mavlinkSecretKey = Uint8List.fromList([
   0x5f, 0xb2, 0x1c, 0x3a, 0x9e, 0xd4, 0x6f, 0x0b,
   0x2c, 0x7e, 0xa1, 0x4d, 0x83, 0x5b, 0xc9, 0x3f,
@@ -57,12 +59,13 @@ void main() async {
 
   late RawDatagramSocket socket;
   try {
-    socket = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, _gcsPort);
+    socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, _gcsPort);
+    socket.broadcastEnabled = true;
   } on SocketException catch (e) {
     _log(
       false,
       'BIND',
-      'could not listen on 127.0.0.1:$_gcsPort ($e). '
+      'could not listen on 0.0.0.0:$_gcsPort ($e). '
           'Stop the GCS or anything else using that port.',
     );
     exit(1);
@@ -78,7 +81,9 @@ void main() async {
   _log(
     true,
     'LISTEN',
-    '127.0.0.1:$_gcsPort, sending requests to $_vehicleHost:$_vehiclePort',
+    '0.0.0.0:$_gcsPort, broadcasting requests to '
+        '${ServerConfig.mavlinkBroadcastAddress}:$_vehiclePort '
+        '(ICD GCS ${ServerConfig.gcsHost}, radio ${ServerConfig.mavlinkHost})',
   );
 
   final alive = await _waitFor(
@@ -363,7 +368,7 @@ int _encodedLength(MavlinkMessage message) => message.serialize().lengthInBytes;
 int _send(RawDatagramSocket socket, MavlinkMessage message) {
   final frame = MavlinkFrame.v2(1, ServerConfig.gcsSysId, ServerConfig.gcsCompId, message);
   final bytes = frame.serialize();
-  return socket.send(bytes, InternetAddress(_vehicleHost), _vehiclePort);
+  return socket.send(bytes, _broadcast, _vehiclePort);
 }
 
 CommandLong _command(
