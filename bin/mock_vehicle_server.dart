@@ -436,10 +436,24 @@ void _handleIncomingFrame(MavlinkFrame frame) {
   );
 
   if (msg is Heartbeat) {
+    print(
+      '[RX] GCS_HEARTBEAT received ICD 3.6.2.2 '
+      'sys=${frame.systemId}/${frame.componentId} seq=${frame.sequence} '
+      'type=${msg.type} autopilot=${msg.autopilot} '
+      'baseMode=${msg.baseMode} systemStatus=${msg.systemStatus} '
+      'mavlink=${frame.version.name} signed=${frame.toJson()['isSigned']}',
+    );
     return;
   }
 
   if (msg is Timesync && msg.tc1 == 0) {
+    print(
+      '[RX] GCS_TIMESYNC_REQ received ICD 3.6.2.3 '
+      'sys=${frame.systemId}/${frame.componentId} seq=${frame.sequence} '
+      'tc1=${msg.tc1} ts1=${msg.ts1} '
+      'target=${msg.targetSystem}/${msg.targetComponent} '
+      'mavlink=${frame.version.name} signed=${frame.toJson()['isSigned']}',
+    );
     _respondToTimesync(msg);
     return;
   }
